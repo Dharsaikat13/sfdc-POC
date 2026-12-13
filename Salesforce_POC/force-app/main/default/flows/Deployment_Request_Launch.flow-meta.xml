@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Flow xmlns="http://soap.sforce.com/2006/04/metadata">
+    <apiVersion>68.0</apiVersion>
+    <label>Deployment Request Launch</label>
+    <processType>AutoLaunchedFlow</processType>
+    <start>
+        <locationX>50</locationX><locationY>0</locationY>
+        <object>Deployment_Request__c</object>
+        <recordTriggerType>Update</recordTriggerType>
+        <triggerType>RecordAfterSave</triggerType>
+        <filterLogic>and</filterLogic>
+        <filters><field>Status__c</field><operator>EqualTo</operator><value><stringValue>WIP</stringValue></value></filters>
+    </start>
+    <actionCalls>
+        <name>Launch_Deployment</name>
+        <label>Launch Deployment</label>
+        <locationX>300</locationX><locationY>0</locationY>
+        <actionName>DeploymentRequestLauncher</actionName>
+        <actionType>apex</actionType>
+        <inputParameters>
+            <name>requestId</name><value><elementReference>$Record.Id</elementReference></value>
+        </inputParameters>
+    </actionCalls>
+    <status>Active</status>
+</Flow>
