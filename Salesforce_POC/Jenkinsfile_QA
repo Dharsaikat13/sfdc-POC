@@ -21,7 +21,7 @@ pipeline {
                       sf org login jwt --client-id "$SF_REQUEST_CLIENT_ID" --jwt-key-file "$SF_REQUEST_KEY" --username "$SF_REQUEST_USERNAME" --instance-url "$SF_REQUEST_INSTANCE_URL" --alias request-org --set-default
                       sf org login jwt --client-id "$SF_QA_CLIENT_ID" --jwt-key-file "$SF_QA_KEY" --username "$SF_QA_USERNAME" --instance-url "$SF_QA_INSTANCE_URL" --alias qa --set-default
                       SF_REQUEST_ACCESS_TOKEN="$(sf org display --target-org request-org --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["accessToken"])')"
-                      export SF_REQUEST_ACCESS_TOKEN
+                      export SF_REQUEST_ACCESS_TOKEN 
                     '''
                 }
             }
