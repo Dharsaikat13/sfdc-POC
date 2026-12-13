@@ -34,6 +34,7 @@
     </types>
     <types>
         <members>Deployment_Request_Launch</members>
+        <members>Deployment_Request_Launch_Action</members>
         <name>Flow</name>
     </types>
     <types>
@@ -58,16 +59,16 @@
         <name>FlexiPage</name>
     </types>
     <types>
+        <members>Deployment_Request__c</members>
+        <name>CustomTab</name>
+    </types>
+    <types>
+        <members>Deployment_Request__c.Launch_Deployment</members>
+        <name>QuickAction</name>
+    </types>
+    <types>
         <members>Deployment_Request__c-Deployment Request Layout</members>
         <name>Layout</name>
-    </types>
-    <types>
-        <members>Deployment_Request_Launch</members>
-        <name>Flow</name>
-    </types>
-    <types>
-        <members>Deployment_Integration</members>
-        <name>PermissionSet</name>
     </types>
     <version>68.0</version>
 </Package>

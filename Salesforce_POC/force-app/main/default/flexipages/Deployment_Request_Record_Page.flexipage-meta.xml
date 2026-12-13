@@ -13,7 +13,7 @@
     <flexiPageRegions>
         <itemInstances>
             <componentInstance>
-                <componentName>force:recordDetailPanelMobile</componentName>
+                <componentName>force:detailPanel</componentName>
                 <identifier>deploymentRequestDetail</identifier>
             </componentInstance>
         </itemInstances>
