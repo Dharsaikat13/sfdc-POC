@@ -1,5 +1,19 @@
 # Salesforce DX Project
 
+## Deployment POC
+
+This project implements a Salesforce-to-Jenkins deployment workflow for QA and UAT. It includes:
+
+- `Deployment_Request__c` custom object metadata
+- Apex Queueable Jenkins launcher and REST callback
+- Record-triggered Flow launcher
+- QA and UAT Jenkins pipeline files
+- Python helpers for GitHub PR, Salesforce Files and callbacks
+- Apex tests and setup/test documentation
+
+Follow [docs/SETUP.md](docs/SETUP.md) for Jenkins/Salesforce configuration and
+[docs/TESTS.md](docs/TESTS.md) for disposable-org tests.
+
 Salesforce DX is a development approach that brings source-driven development, team collaboration, and continuous integration to the Salesforce Platform. Instead of working directly in an org through a web browser, you work with metadata as source files in a local DX project, track changes in version control, and deploy through automated processes.
 
 This project template gets you started with the tools and structure you need to build Salesforce applications using source control, scratch orgs, and the Salesforce CLI.
