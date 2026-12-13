@@ -15,7 +15,7 @@ public with sharing class DeploymentRequestLauncher {
         ];
         List<Deployment_Request__c> toQueue = new List<Deployment_Request__c>();
         for (Deployment_Request__c record : records) {
-            if (record.Status__c != 'WIP' || record.Jenkins_Job_Queued__c) continue;
+            if (record.Status__c != 'In Progress' || record.Jenkins_Job_Queued__c) continue;
             if (record.Deployment_Type__c != 'QA' && record.Deployment_Type__c != 'UAT') {
                 record.Last_Trigger_Error__c = 'Unsupported Deployment_Type__c';
                 continue;

@@ -4,7 +4,7 @@ private class DeploymentRequestLauncherTest {
     static void qaRequestIsQueuedOnce() {
         Deployment_Request__c request = new Deployment_Request__c(
             Deployment_Type__c = 'QA',
-            Status__c = 'WIP',
+            Status__c = 'In Progress',
             GitHub_PR_ID__c = '42'
         );
         insert request;

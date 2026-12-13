@@ -1,2 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<CustomField xmlns="http://soap.sforce.com/2006/04/metadata"><fullName>Selective_Deployment__c</fullName><defaultValue>false</defaultValue><label>Selective Deployment</label><type>Checkbox</type></CustomField>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Selective_Deployment__c</fullName>
+    <defaultValue>false</defaultValue>
+    <label>Selective Deployment</label>
+    <trackTrending>false</trackTrending>
+    <type>Checkbox</type>
+</CustomField>

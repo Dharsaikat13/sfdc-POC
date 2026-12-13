@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ValidationRule xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>DevOps_Only_Status</fullName>
+    <active>true</active>
+    <errorConditionFormula>AND(
+  ISCHANGED(Status__c),
+  NOT($Permission.Deployment_DevOps_Status),
+  NOT(
+    OR(
+      AND(ISPICKVAL(Status__c, &quot;Processing&quot;),
+          OR(ISPICKVAL(PRIORVALUE(Status__c), &quot;In Progress&quot;),
+             ISPICKVAL(PRIORVALUE(Status__c), &quot;WIP&quot;))),
+      AND(
+        OR(ISPICKVAL(Status__c, &quot;Validation Failed&quot;),
+           ISPICKVAL(Status__c, &quot;Conflict&quot;),
+           ISPICKVAL(Status__c, &quot;Success&quot;),
+           ISPICKVAL(Status__c, &quot;Failed&quot;)),
+        OR(ISPICKVAL(PRIORVALUE(Status__c), &quot;Processing&quot;),
+           ISPICKVAL(PRIORVALUE(Status__c), &quot;In Progress&quot;))
+      )
+    )
+  )
+)</errorConditionFormula>
+    <errorDisplayField>Status__c</errorDisplayField>
+    <errorMessage>Only users with the Deployment DevOps Status permission can change this status.</errorMessage>
+</ValidationRule>
