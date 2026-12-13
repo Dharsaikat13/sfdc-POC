@@ -1,0 +1,70 @@
+pipeline {
+    agent any
+    parameters {
+        string(name: 'SF_REQUEST_ID', defaultValue: '', description: 'Deployment Request record id')
+        string(name: 'PR_ID', defaultValue: '', description: 'Merged GitHub pull request number')
+        password(name: 'CALLBACK_TOKEN', defaultValue: '', description: 'Salesforce callback token')
+    }
+    stages {
+        stage('Authenticate') {
+            steps {
+                withCredentials([
+                    string(credentialsId: 'sf-request-client-id', variable: 'SF_REQUEST_CLIENT_ID'),
+                    usernamePassword(credentialsId: 'sf-request-username', usernameVariable: 'SF_REQUEST_USERNAME', passwordVariable: 'SF_REQUEST_PASSWORD'),
+                    file(credentialsId: 'sf-request-jwt-key', variable: 'SF_REQUEST_KEY'),
+                    string(credentialsId: 'sf-qa-client-id', variable: 'SF_QA_CLIENT_ID'),
+                    usernamePassword(credentialsId: 'sf-qa-username', usernameVariable: 'SF_QA_USERNAME', passwordVariable: 'SF_QA_PASSWORD'),
+                    file(credentialsId: 'sf-qa-jwt-key', variable: 'SF_QA_KEY'),
+                    string(credentialsId: 'github-token', variable: 'GITHUB_TOKEN')
+                ]) {
+                    sh '''
+                      sf org login jwt --client-id "$SF_REQUEST_CLIENT_ID" --jwt-key-file "$SF_REQUEST_KEY" --username "$SF_REQUEST_USERNAME" --instance-url "$SF_REQUEST_INSTANCE_URL" --alias request-org --set-default
+                      sf org login jwt --client-id "$SF_QA_CLIENT_ID" --jwt-key-file "$SF_QA_KEY" --username "$SF_QA_USERNAME" --instance-url "$SF_QA_INSTANCE_URL" --alias qa --set-default
+                      SF_REQUEST_ACCESS_TOKEN="$(sf org display --target-org request-org --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["accessToken"])')"
+                      export SF_REQUEST_ACCESS_TOKEN 
+                    '''
+                }
+            }
+        }
+        stage('Prepare and validate') {
+            steps {
+                withCredentials([string(credentialsId: 'github-token', variable: 'GITHUB_TOKEN')]) {
+                    sh '''
+                      rm -rf workspace
+                      git clone "https://${GITHUB_TOKEN}@github.com/${GITHUB_REPO}.git" workspace
+                      cd workspace
+                      git fetch origin "pull/${PR_ID}/merge"
+                      MERGE_SHA="$(git rev-parse FETCH_HEAD)"
+                      git checkout "$MERGE_SHA"
+                      git diff --name-only "$MERGE_SHA^1" "$MERGE_SHA" > qa-changed-files.txt
+                      python3 ../scripts/python/prepare_package.py --changed-files qa-changed-files.txt --output manifest/qa-package.xml
+                    '''
+                }
+            }
+        }
+        stage('Deploy to QA') {
+            steps {
+                withCredentials([
+                    string(credentialsId: 'sf-request-client-id', variable: 'SF_REQUEST_CLIENT_ID'),
+                    usernamePassword(credentialsId: 'sf-request-username', usernameVariable: 'SF_REQUEST_USERNAME', passwordVariable: 'SF_REQUEST_PASSWORD'),
+                    file(credentialsId: 'sf-request-jwt-key', variable: 'SF_REQUEST_KEY')
+                ]) {
+                    sh '''
+                      cd workspace
+                      sf project deploy start --manifest manifest/qa-package.xml --target-org qa --test-level RunLocalTests --wait 60
+                      cd ..
+                      sf org login jwt --client-id "$SF_REQUEST_CLIENT_ID" --jwt-key-file "$SF_REQUEST_KEY" --username "$SF_REQUEST_USERNAME" --instance-url "$SF_REQUEST_INSTANCE_URL" --alias request-org
+                      SF_REQUEST_ACCESS_TOKEN="$(sf org display --target-org request-org --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["accessToken"])')"
+                      export SF_REQUEST_ACCESS_TOKEN
+                      python3 scripts/python/salesforce_files.py callback --request-id "$SF_REQUEST_ID" --callback-token "$CALLBACK_TOKEN" --status Success --result "QA deployment completed" --build-url "$BUILD_URL" --build-number "$BUILD_NUMBER" --commit-sha "$(git -C workspace rev-parse HEAD)"
+                    '''
+                }
+            }
+        }
+    }
+    post {
+        failure {
+            sh 'python3 scripts/python/salesforce_files.py callback --request-id "$SF_REQUEST_ID" --callback-token "$CALLBACK_TOKEN" --status Failed --result "QA deployment failed" --build-url "$BUILD_URL" --build-number "$BUILD_NUMBER" --error "Jenkins QA deployment stage failed"'
+        }
+    }
+}
