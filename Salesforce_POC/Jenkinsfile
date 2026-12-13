@@ -1,0 +1,80 @@
+pipeline {
+    agent any
+    options { lock(resource: 'uat-deployment') }
+    parameters {
+        string(name: 'SF_REQUEST_ID', defaultValue: '', description: 'Deployment Request record id')
+        password(name: 'CALLBACK_TOKEN', defaultValue: '', description: 'Salesforce callback token')
+    }
+    stages {
+        stage('Authenticate') {
+            steps {
+                withCredentials([
+                    string(credentialsId: 'sf-request-client-id', variable: 'SF_REQUEST_CLIENT_ID'),
+                    usernamePassword(credentialsId: 'sf-request-username', usernameVariable: 'SF_REQUEST_USERNAME', passwordVariable: 'SF_REQUEST_PASSWORD'),
+                    file(credentialsId: 'sf-request-jwt-key', variable: 'SF_REQUEST_KEY'),
+                    string(credentialsId: 'sf-uat-client-id', variable: 'SF_UAT_CLIENT_ID'),
+                    usernamePassword(credentialsId: 'sf-uat-username', usernameVariable: 'SF_UAT_USERNAME', passwordVariable: 'SF_UAT_PASSWORD'),
+                    file(credentialsId: 'sf-uat-jwt-key', variable: 'SF_UAT_KEY'),
+                    string(credentialsId: 'github-token', variable: 'GITHUB_TOKEN')
+                ]) {
+                    sh '''
+                      sf org login jwt --client-id "$SF_REQUEST_CLIENT_ID" --jwt-key-file "$SF_REQUEST_KEY" --username "$SF_REQUEST_USERNAME" --instance-url "$SF_REQUEST_INSTANCE_URL" --alias request-org --set-default
+                      sf org login jwt --client-id "$SF_UAT_CLIENT_ID" --jwt-key-file "$SF_UAT_KEY" --username "$SF_UAT_USERNAME" --instance-url "$SF_UAT_INSTANCE_URL" --alias uat --set-default
+                      SF_REQUEST_ACCESS_TOKEN="$(sf org display --target-org request-org --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["accessToken"])')"
+                      export SF_REQUEST_ACCESS_TOKEN
+                    '''
+                }
+            }
+        }
+        stage('Download request files') {
+            steps {
+                withCredentials([
+                    string(credentialsId: 'sf-request-client-id', variable: 'SF_REQUEST_CLIENT_ID'),
+                    usernamePassword(credentialsId: 'sf-request-username', usernameVariable: 'SF_REQUEST_USERNAME', passwordVariable: 'SF_REQUEST_PASSWORD'),
+                    file(credentialsId: 'sf-request-jwt-key', variable: 'SF_REQUEST_KEY')
+                ]) {
+                    sh '''
+                      sf org login jwt --client-id "$SF_REQUEST_CLIENT_ID" --jwt-key-file "$SF_REQUEST_KEY" --username "$SF_REQUEST_USERNAME" --instance-url "$SF_REQUEST_INSTANCE_URL" --alias request-org
+                      SF_REQUEST_ACCESS_TOKEN="$(sf org display --target-org request-org --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["accessToken"])')"
+                      export SF_REQUEST_ACCESS_TOKEN
+                      python3 scripts/python/salesforce_files.py download --request-id "$SF_REQUEST_ID" --output-dir request-files
+                    '''
+                }
+            }
+        }
+        stage('Deploy to UAT') {
+            steps {
+                withCredentials([
+                    string(credentialsId: 'sf-request-client-id', variable: 'SF_REQUEST_CLIENT_ID'),
+                    usernamePassword(credentialsId: 'sf-request-username', usernameVariable: 'SF_REQUEST_USERNAME', passwordVariable: 'SF_REQUEST_PASSWORD'),
+                    file(credentialsId: 'sf-request-jwt-key', variable: 'SF_REQUEST_KEY'),
+                    string(credentialsId: 'github-token', variable: 'GITHUB_TOKEN')
+                ]) {
+                    sh '''
+                      PACKAGE="$(find request-files -maxdepth 1 -type f -iname 'package.xml' -print -quit)"
+                      test -n "$PACKAGE"
+                      PATCH="$(find request-files -maxdepth 1 -type f -iname '*.patch' -print -quit)"
+                      if [ -n "$PATCH" ]; then
+                        git clone "https://${GITHUB_TOKEN}@github.com/${GITHUB_REPO}.git" workspace
+                        cd workspace
+                        git checkout "origin/uat"
+                        git apply "../$PATCH"
+                        cd ..
+                      fi
+                      sf project deploy start --manifest "$PACKAGE" --target-org uat --test-level RunLocalTests --wait 60
+                      COMMIT_SHA="$(git -C workspace rev-parse HEAD 2>/dev/null || true)"
+                      sf org login jwt --client-id "$SF_REQUEST_CLIENT_ID" --jwt-key-file "$SF_REQUEST_KEY" --username "$SF_REQUEST_USERNAME" --instance-url "$SF_REQUEST_INSTANCE_URL" --alias request-org
+                      SF_REQUEST_ACCESS_TOKEN="$(sf org display --target-org request-org --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["accessToken"])')"
+                      export SF_REQUEST_ACCESS_TOKEN
+                      python3 scripts/python/salesforce_files.py callback --request-id "$SF_REQUEST_ID" --callback-token "$CALLBACK_TOKEN" --status Success --result "UAT deployment completed" --build-url "$BUILD_URL" --build-number "$BUILD_NUMBER" --commit-sha "$COMMIT_SHA"
+                    '''
+                }
+            }
+        }
+    }
+    post {
+        failure {
+            sh 'python3 scripts/python/salesforce_files.py callback --request-id "$SF_REQUEST_ID" --callback-token "$CALLBACK_TOKEN" --status Failed --result "UAT deployment failed" --build-url "$BUILD_URL" --build-number "$BUILD_NUMBER" --error "Jenkins UAT deployment stage failed"'
+        }
+    }
+}
