@@ -32,5 +32,21 @@
         <members>*</members>
         <name>StaticResource</name>
     </types>
+    <types>
+        <members>*</members>
+        <name>CustomObject</name>
+    </types>
+    <types>
+        <members>*</members>
+        <name>CustomField</name>
+    </types>
+    <types>
+        <members>Deployment_Request_Launch</members>
+        <name>Flow</name>
+    </types>
+    <types>
+        <members>Deployment_Integration</members>
+        <name>PermissionSet</name>
+    </types>
     <version>68.0</version>
 </Package>
