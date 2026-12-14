@@ -10,6 +10,9 @@
         <triggerType>RecordAfterSave</triggerType>
         <filterLogic>and</filterLogic>
         <filters><field>Status__c</field><operator>EqualTo</operator><value><stringValue>WIP</stringValue></value></filters>
+        <connector>
+            <targetReference>Launch_Deployment</targetReference>
+        </connector>
     </start>
     <actionCalls>
         <name>Launch_Deployment</name>

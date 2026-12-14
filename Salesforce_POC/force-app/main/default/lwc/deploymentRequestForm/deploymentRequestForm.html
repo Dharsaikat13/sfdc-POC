@@ -19,7 +19,7 @@
                 <lightning-input-field field-name="Deployment_Mode__c"></lightning-input-field>
             </div>
 
-            <template lwc:if={isQa}>
+            <template if:true={isQa}>
                 <div class="slds-col slds-size_1-of-1">
                     <lightning-input-field
                         field-name="GitHub_PR_ID__c"
@@ -28,7 +28,7 @@
                 </div>
             </template>
 
-            <template lwc:if={isSelective}>
+            <template if:true={isSelective}>
                 <div class="slds-col slds-size_1-of-1">
                     <lightning-input-field
                         field-name="Selective_Changes__c"
