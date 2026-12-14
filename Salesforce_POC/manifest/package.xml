@@ -41,6 +41,14 @@
         <name>CustomField</name>
     </types>
     <types>
+        <members>*</members>
+        <name>ValidationRule</name>
+    </types>
+    <types>
+        <members>Deployment_Request_Record_Page</members>
+        <name>FlexiPage</name>
+    </types>
+    <types>
         <members>Deployment_Request_Launch</members>
         <name>Flow</name>
     </types>

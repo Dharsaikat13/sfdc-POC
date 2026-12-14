@@ -1,0 +1,48 @@
+<template>
+    <lightning-record-edit-form
+        record-id={recordId}
+        object-api-name="Deployment_Request__c"
+        onsuccess={handleSuccess}>
+        <lightning-messages></lightning-messages>
+
+        <div class="slds-grid slds-wrap slds-gutters">
+            <div class="slds-col slds-size_1-of-1 slds-medium-size_1-of-2">
+                <lightning-input-field field-name="Status__c"></lightning-input-field>
+            </div>
+            <div class="slds-col slds-size_1-of-1 slds-medium-size_1-of-2">
+                <lightning-input-field field-name="Deployment_Type__c"></lightning-input-field>
+            </div>
+            <div class="slds-col slds-size_1-of-1 slds-medium-size_1-of-2">
+                <lightning-input-field field-name="Target_Branch__c"></lightning-input-field>
+            </div>
+            <div class="slds-col slds-size_1-of-1 slds-medium-size_1-of-2">
+                <lightning-input-field field-name="Deployment_Mode__c"></lightning-input-field>
+            </div>
+
+            <template lwc:if={isQa}>
+                <div class="slds-col slds-size_1-of-1">
+                    <lightning-input-field
+                        field-name="GitHub_PR_ID__c"
+                        required>
+                    </lightning-input-field>
+                </div>
+            </template>
+
+            <template lwc:if={isSelective}>
+                <div class="slds-col slds-size_1-of-1">
+                    <lightning-input-field
+                        field-name="Selective_Changes__c"
+                        required>
+                    </lightning-input-field>
+                    <p class="slds-text-color_weak slds-m-left_x-small">
+                        Enter one changed component or file path per line.
+                    </p>
+                </div>
+            </template>
+        </div>
+
+        <div class="slds-m-top_medium">
+            <lightning-button type="submit" variant="brand" label="Save Deployment Request"></lightning-button>
+        </div>
+    </lightning-record-edit-form>
+</template>

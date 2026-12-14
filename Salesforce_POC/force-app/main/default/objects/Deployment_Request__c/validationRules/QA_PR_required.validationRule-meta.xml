@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ValidationRule xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>QA_PR_required</fullName>
+    <active>true</active>
+    <errorConditionFormula>AND(ISPICKVAL(Deployment_Type__c, "QA"), ISBLANK(GitHub_PR_ID__c))</errorConditionFormula>
+    <errorDisplayField>GitHub_PR_ID__c</errorDisplayField>
+    <errorMessage>GitHub PR number is required when deploying to QA.</errorMessage>
+</ValidationRule>

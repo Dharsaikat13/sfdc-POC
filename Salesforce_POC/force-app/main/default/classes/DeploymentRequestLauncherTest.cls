@@ -5,6 +5,7 @@ private class DeploymentRequestLauncherTest {
         Deployment_Request__c request = new Deployment_Request__c(
             Deployment_Type__c = 'QA',
             Status__c = 'WIP',
+            Deployment_Mode__c = 'Direct',
             GitHub_PR_ID__c = '42'
         );
         insert request;
@@ -25,6 +26,7 @@ private class DeploymentRequestLauncherTest {
         System.assertEquals(true, request.Jenkins_Job_Queued__c);
         System.assertNotEquals(null, request.Callback_Token__c);
     }
+
 
     private class JenkinsMock implements HttpCalloutMock {
         public HTTPResponse respond(HTTPRequest req) {
