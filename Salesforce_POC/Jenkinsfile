@@ -17,13 +17,9 @@ pipeline {
 
     environment {
         GIT_REPO = 'https://github.com/Dharsaikat13/sfdc-POC.git'
-
         SF_ALIAS = 'qa'
-
         SF_USERNAME = 'sourav897887.edef5f5919ca@agentforce.com'
-
         SF_INSTANCE_URL = 'https://login.salesforce.com'
-
         PROJECT_DIR = 'Salesforce_POC'
     }
 
@@ -89,35 +85,41 @@ Write-Host "Selected PR: $pr"
 Write-Host "=================================="
 
 # Verify Salesforce CLI
-sf --version
+Write-Host "Checking Salesforce CLI..."
+
+cmd /c "sf --version"
 
 if ($LASTEXITCODE -ne 0) {
     throw "Salesforce CLI is unavailable."
 }
 
-# Check SFDX Git Delta plugin
-sf sgd source delta --help *> $null
+# Check SFDX Git Delta
+Write-Host "Checking SFDX Git Delta..."
+
+cmd /c "sf sgd source delta --help >nul 2>&1"
 
 if ($LASTEXITCODE -ne 0) {
 
-    Write-Host "Installing SFDX Git Delta..."
+    Write-Host "SFDX Git Delta is missing."
+    Write-Host "Installing plugin..."
 
-    sf plugins install sfdx-git-delta
+    cmd /c "sf plugins install sfdx-git-delta"
 
     if ($LASTEXITCODE -ne 0) {
         throw "SFDX Git Delta installation failed."
     }
-
-    sf sgd source delta --help *> $null
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "SFDX Git Delta is still unavailable."
-    }
 }
 
-Write-Host "SFDX Git Delta is available."
+# Verify SGD again
+cmd /c "sf sgd source delta --help >nul 2>&1"
 
-# Find the selected PR merge commit
+if ($LASTEXITCODE -ne 0) {
+    throw "SFDX Git Delta is unavailable to Jenkins."
+}
+
+Write-Host "SFDX Git Delta verified successfully."
+
+# Find PR merge commit
 $commits = @(
     git log --first-parent --format="%H" `
         --fixed-strings `
@@ -130,7 +132,7 @@ if ($LASTEXITCODE -ne 0 -or $commits.Count -ne 1) {
 
 $merge = $commits[0]
 
-# Identify QA before the merge
+# Identify QA parent commit
 $parentLine = git rev-list --parents -n 1 $merge
 
 if ($LASTEXITCODE -ne 0) {
@@ -149,7 +151,7 @@ Write-Host "PR Number: $pr"
 Write-Host "Base Commit: $base"
 Write-Host "Merge Commit: $merge"
 
-# Prevent accidental destructive deployments
+# Check metadata deletions
 $deleted = @(
     git diff --name-only --diff-filter=D `
         $base $merge -- "$project/force-app"
@@ -187,13 +189,8 @@ New-Item -ItemType Directory -Path $delta -Force |
 
 Write-Host "Generating metadata delta..."
 
-# Generate delta for selected PR only
-sf sgd source delta `
-    --from $base `
-    --to $merge `
-    --repo-dir . `
-    --source-dir "$project/force-app" `
-    --output-dir "$delta"
+# Generate delta for selected PR
+cmd /c "sf sgd source delta --from $base --to $merge --repo-dir . --source-dir $project/force-app --output-dir $delta"
 
 if ($LASTEXITCODE -ne 0) {
     throw "Delta generation failed."
@@ -216,7 +213,7 @@ if ($members.Count -eq 0) {
     throw "No deployable metadata found for PR #$pr."
 }
 
-# Check generated destructive manifests
+# Block destructive metadata
 $destructiveFiles = @(
     "$delta/destructiveChanges/destructiveChanges.xml",
     "$delta/destructiveChanges/destructiveChangesPre.xml",
@@ -224,7 +221,9 @@ $destructiveFiles = @(
 )
 
 foreach ($file in $destructiveFiles) {
+
     if (Test-Path $file) {
+
         [xml]$destructiveXml = Get-Content $file
 
         $deletedMembers = @(
@@ -252,11 +251,7 @@ try {
 
     Write-Host "Deploying PR #$pr to Salesforce QA..."
 
-    sf project deploy start `
-        --manifest delta/package/package.xml `
-        --target-org qa `
-        --test-level RunLocalTests `
-        --wait 30
+    cmd /c "sf project deploy start --manifest delta/package/package.xml --target-org qa --test-level RunLocalTests --wait 30"
 
     if ($LASTEXITCODE -ne 0) {
         throw "Salesforce deployment failed."
@@ -273,6 +268,7 @@ finally {
 '''
 
                     withEnv(["PR_NUMBER=${params.PR_NUMBER}"]) {
+
                         bat '''
                             @echo off
 
