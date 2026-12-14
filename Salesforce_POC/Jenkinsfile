@@ -2,45 +2,43 @@ pipeline {
     agent any
 
     options {
-        skipDefaultCheckout(true)
         timestamps()
-        disableConcurrentBuilds()
+        skipDefaultCheckout(true)
+    }
+
+    parameters {
+        string(
+            name: 'PR_NUMBER',
+            defaultValue: '6',
+            description: 'Merged GitHub PR number to deploy'
+        )
     }
 
     environment {
-        SF_QA_INSTANCE_URL = 'https://orgfarm-6704cb7e5c-dev-ed.develop.my.salesforce.com'
-        SF_QA_USERNAME = 'sourav897887.edef5f5919ca@agentforce.com'
-        SF_PROJECT_DIR = 'Salesforce_POC'
-        SF_ORG_ALIAS = 'qa'
+        GIT_REPO = 'https://github.com/Dharsaikat13/sfdc-POC.git'
+        SF_ALIAS = 'qa'
+        SF_USERNAME = 'sourav897887.edef5f5919ca@agentforce.com'
+        SF_INSTANCE_URL = 'https://login.salesforce.com'
+        PROJECT_DIR = 'Salesforce_POC'
     }
 
     stages {
 
-        stage('Checkout GitHub') {
+        stage('Checkout GitHub QA') {
             steps {
-                echo 'Checking out GitHub QA branch...'
+                echo 'Checking out QA branch...'
 
-                checkout scm
+                git branch: 'QA',
+                    credentialsId: 'git-token',
+                    url: "${GIT_REPO}"
 
-                bat '''
-                    @echo off
-                    echo Current Commit:
-                    git rev-parse HEAD
-                    if errorlevel 1 exit /b 1
-                '''
+                bat 'git rev-parse HEAD'
             }
         }
 
         stage('Verify Salesforce CLI') {
             steps {
-                bat '''
-                    @echo off
-
-                    sf --version
-                    if errorlevel 1 exit /b 1
-
-                    echo Salesforce CLI verified.
-                '''
+                bat 'sf --version'
             }
         }
 
@@ -48,30 +46,21 @@ pipeline {
             steps {
                 withCredentials([
                     string(
-                        credentialsId: 'sf-qa-client-id',
+                        credentialsId: 'SF_QA_CLIENT_ID',
                         variable: 'SF_QA_CLIENT_ID'
                     ),
                     file(
-                        credentialsId: 'sf-qa-jwt-key',
+                        credentialsId: 'SF_QA_KEY',
                         variable: 'SF_QA_KEY'
                     )
                 ]) {
                     bat '''
-                        @echo off
-
-                        echo Authenticating Salesforce QA...
-
-                        sf org login jwt ^
-                          --client-id "%SF_QA_CLIENT_ID%" ^
-                          --jwt-key-file "%SF_QA_KEY%" ^
-                          --username "%SF_QA_USERNAME%" ^
-                          --instance-url "%SF_QA_INSTANCE_URL%" ^
-                          --alias "%SF_ORG_ALIAS%" ^
-                          --set-default
-
-                        if errorlevel 1 exit /b 1
-
-                        echo Salesforce QA authentication successful.
+                    sf org login jwt ^
+                      --client-id "%SF_QA_CLIENT_ID%" ^
+                      --jwt-key-file "%SF_QA_KEY%" ^
+                      --username "%SF_USERNAME%" ^
+                      --instance-url "%SF_INSTANCE_URL%" ^
+                      --alias "%SF_ALIAS%"
                     '''
                 }
             }
@@ -79,53 +68,155 @@ pipeline {
 
         stage('Verify Salesforce Connection') {
             steps {
-                bat '''
-                    @echo off
-
-                    sf org display --target-org "%SF_ORG_ALIAS%"
-
-                    if errorlevel 1 exit /b 1
-                '''
+                bat 'sf org display --target-org qa'
             }
         }
 
-        stage('Validate Salesforce Project') {
+        stage('Prepare PR Delta') {
             steps {
-                bat '''
-                    @echo off
+                script {
+                    if (!(params.PR_NUMBER ==~ /[1-9][0-9]*/)) {
+                        error('PR_NUMBER must be a positive integer.')
+                    }
 
-                    if not exist "%SF_PROJECT_DIR%\\sfdx-project.json" (
-                        echo ERROR: sfdx-project.json not found.
-                        exit /b 1
-                    )
+                    writeFile file: 'prepare-pr-delta.ps1', text: '''
+$ErrorActionPreference = "Stop"
 
-                    if not exist "%SF_PROJECT_DIR%\\force-app" (
-                        echo ERROR: force-app directory not found.
-                        exit /b 1
-                    )
+$pr = $env:PR_NUMBER
+$project = $env:PROJECT_DIR
+$sourcePrefix = "$project/force-app/main/default/"
+$delta = "$project/.pr-delta"
 
-                    echo Salesforce project structure verified.
-                '''
+# Find the merge commit on QA's first-parent history.
+$commits = @(
+    git log --first-parent --format="%H" `
+        --fixed-strings `
+        --grep="Merge pull request #$pr "
+)
+
+if ($LASTEXITCODE -ne 0 -or $commits.Count -ne 1) {
+    throw "Could not uniquely identify merge commit for PR #$pr"
+}
+
+$merge = $commits[0]
+
+$parents = @(git rev-list --parents -n 1 $merge) `
+    -split ' '
+
+if ($parents.Count -ne 3) {
+    throw "PR #$pr is not a standard two-parent merge commit."
+}
+
+$base = $parents[1]
+
+Write-Host "PR Number: $pr"
+Write-Host "Merge Commit: $merge"
+Write-Host "QA Before Merge: $base"
+
+# Get only changes introduced into QA by this merge.
+$changes = @(
+    git diff --name-status --no-renames `
+        $base $merge -- $sourcePrefix
+)
+
+if ($LASTEXITCODE -ne 0) {
+    throw "Git diff failed."
+}
+
+if (Test-Path $delta) {
+    Remove-Item $delta -Recurse -Force
+}
+
+New-Item -ItemType Directory -Path $delta -Force |
+    Out-Null
+
+Copy-Item "$project/sfdx-project.json" `
+    "$delta/sfdx-project.json"
+
+$copied = 0
+
+foreach ($change in $changes) {
+
+    $parts = $change -split "`t", 2
+
+    if ($parts.Count -ne 2) {
+        continue
+    }
+
+    $status = $parts[0]
+    $path = $parts[1]
+
+    if ($status -eq "D") {
+        throw "PR contains deleted metadata: $path. Destructive changes require a separate manifest."
+    }
+
+    # Copy the exact file from the PR merge commit.
+    $relative = $path.Substring($project.Length + 1)
+    $destination = Join-Path $delta $relative
+
+    $directory = Split-Path $destination -Parent
+
+    New-Item -ItemType Directory `
+        -Path $directory -Force | Out-Null
+
+    $content = git show "${merge}:$path"
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Unable to read $path from merge commit."
+    }
+
+    # Use git archive to preserve binary and text files.
+    $archive = Join-Path $env:WORKSPACE "pr-file.zip"
+
+    git archive --format=zip `
+        --output="$archive" $merge -- "$path"
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Unable to archive $path"
+    }
+
+    $extract = Join-Path $env:WORKSPACE "pr-extract"
+
+    if (Test-Path $extract) {
+        Remove-Item $extract -Recurse -Force
+    }
+
+    Expand-Archive -Path $archive `
+        -DestinationPath $extract -Force
+
+    Copy-Item (Join-Path $extract $path) `
+        $destination -Force
+
+    Remove-Item $archive -Force
+    Remove-Item $extract -Recurse -Force
+
+    Write-Host "Included: $relative"
+    $copied++
+}
+
+if ($copied -eq 0) {
+    throw "No deployable source changes found in PR #$pr."
+}
+
+Write-Host "PR delta prepared: $copied changed files."
+'''
+
+                    bat 'powershell -NoProfile -ExecutionPolicy Bypass -File prepare-pr-delta.ps1'
+                }
             }
         }
 
-        stage('Deploy GitHub Changes to QA') {
+        stage('Deploy PR Changes to QA') {
             steps {
-                dir("${env.SF_PROJECT_DIR}") {
+                dir('Salesforce_POC/.pr-delta') {
                     bat '''
-                        @echo off
+                    echo Deploying PR changes to Salesforce QA...
 
-                        echo Starting Salesforce QA deployment...
-
-                        sf project deploy start ^
-                          --source-dir force-app ^
-                          --target-org "%SF_ORG_ALIAS%" ^
-                          --test-level RunLocalTests ^
-                          --wait 60
-
-                        if errorlevel 1 exit /b 1
-
-                        echo Salesforce QA deployment successful.
+                    sf project deploy start ^
+                      --source-dir force-app/main/default ^
+                      --target-org qa ^
+                      --test-level RunLocalTests ^
+                      --wait 30
                     '''
                 }
             }
@@ -134,11 +225,11 @@ pipeline {
 
     post {
         success {
-            echo 'SUCCESS: GitHub metadata deployed to Salesforce QA.'
+            echo 'SUCCESS: PR changes deployed to QA.'
         }
 
         failure {
-            echo 'FAILED: Check Jenkins Console Output for deployment errors.'
+            echo 'FAILED: Check deployment errors.'
         }
 
         always {
