@@ -143,29 +143,61 @@ $base | Set-Content "pr-base.txt"
                 }
             }
         }
+stage('Prepare PR Snapshot') {
+    steps {
+        script {
 
-        stage('Prepare PR Snapshot') {
-            steps {
-                script {
-
-                    def mergeCommit = readFile(
-                        'pr-merge.txt'
-                    ).trim()
-
-                    writeFile file: 'prepare-snapshot.ps1', text: '''
+            writeFile file: 'prepare-snapshot.ps1', text: '''
 $ErrorActionPreference = "Stop"
 
 $snapshot = Join-Path $env:WORKSPACE "pr-snapshot"
-$merge = Get-Content "pr-merge.txt" -Raw
-$merge = $merge.Trim()
 
-# Remove a previous temporary worktree.
-git worktree remove --force "$snapshot" 2>$null
-git worktree prune
+$merge = (Get-Content "pr-merge.txt" -Raw).Trim()
 
+Write-Host "Preparing snapshot for commit: $merge"
+
+# Check whether the snapshot is a registered Git worktree.
+$registered = @(
+    git worktree list --porcelain |
+    Select-String -Pattern '^worktree ' |
+    ForEach-Object {
+        $_.Line.Substring(9).Trim()
+    }
+)
+
+if ($LASTEXITCODE -ne 0) {
+    throw "Unable to list Git worktrees."
+}
+
+# Remove only if Git recognizes it as a worktree.
+if ($registered -contains $snapshot.Replace('\\', '/')) {
+
+    Write-Host "Removing existing Git worktree..."
+
+    git worktree remove --force "$snapshot"
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Unable to remove existing Git worktree."
+    }
+}
+
+# Remove any remaining temporary directory.
 if (Test-Path $snapshot) {
+
+    Write-Host "Cleaning old snapshot directory..."
+
     Remove-Item $snapshot -Recurse -Force
 }
+
+# Remove stale Git worktree references.
+git worktree prune
+
+if ($LASTEXITCODE -ne 0) {
+    throw "Git worktree cleanup failed."
+}
+
+# Create a new snapshot at the selected PR merge commit.
+Write-Host "Creating PR snapshot..."
 
 git worktree add --detach "$snapshot" $merge
 
@@ -173,6 +205,7 @@ if ($LASTEXITCODE -ne 0) {
     throw "Unable to create PR snapshot."
 }
 
+# Verify Salesforce project structure.
 $projectFile = Join-Path $snapshot `
     "Salesforce_POC/sfdx-project.json"
 
@@ -183,15 +216,15 @@ if (!(Test-Path $projectFile)) {
 Write-Host "PR snapshot created successfully."
 '''
 
-                    bat '''
-                        @echo off
-                        powershell -NoProfile -ExecutionPolicy Bypass ^
-                          -File prepare-snapshot.ps1
-                    '''
-                }
-            }
+            bat '''
+                @echo off
+                powershell -NoProfile -ExecutionPolicy Bypass ^
+                  -File prepare-snapshot.ps1
+            '''
         }
-
+    }
+}
+        
         stage('Generate PR Delta') {
             steps {
                 dir('pr-snapshot') {
