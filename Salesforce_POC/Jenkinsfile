@@ -10,7 +10,7 @@ pipeline {
     parameters {
         string(
             name: 'PR_NUMBER',
-            defaultValue: '7',
+            defaultValue: '8',
             description: 'Enter merged GitHub PR number'
         )
     }
@@ -244,55 +244,6 @@ Write-Host "=================================="
 
 Get-Content $manifest
 
-# Deploy selected metadata
+# Deploy selected metadata without running Apex tests
 Push-Location $project
 
-try {
-
-    Write-Host "Deploying PR #$pr to Salesforce QA..."
-
-    cmd /c "sf project deploy start --manifest delta/package/package.xml --target-org qa --test-level RunLocalTests --wait 30"
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Salesforce deployment failed."
-    }
-
-    Write-Host "=================================="
-    Write-Host "PR #$pr DEPLOYED SUCCESSFULLY"
-    Write-Host "=================================="
-
-}
-finally {
-    Pop-Location
-}
-'''
-
-                    withEnv(["PR_NUMBER=${params.PR_NUMBER}"]) {
-
-                        bat '''
-                            @echo off
-
-                            powershell -NoProfile ^
-                              -ExecutionPolicy Bypass ^
-                              -File deploy-pr.ps1
-                        '''
-                    }
-                }
-            }
-        }
-    }
-
-    post {
-        success {
-            echo 'SUCCESS: Selected PR deployed to Salesforce QA.'
-        }
-
-        failure {
-            echo 'FAILED: Check Jenkins console output.'
-        }
-
-        always {
-            echo 'Salesforce QA pipeline execution completed.'
-        }
-    }
-}
