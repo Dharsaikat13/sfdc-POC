@@ -1,193 +1,131 @@
 pipeline {
     agent any
 
-    parameters {
-        string(
-            name: 'SF_REQUEST_ID',
-            defaultValue: '',
-            description: 'Deployment Request record id'
-        )
-
-        string(
-            name: 'PR_ID',
-            defaultValue: '',
-            description: 'Merged GitHub pull request number'
-        )
-
-        string(
-            name: 'GITHUB_REPO',
-            defaultValue: '',
-            description: 'GitHub repository in owner/repository format'
-        )
-
-        password(
-            name: 'CALLBACK_TOKEN',
-            defaultValue: '',
-            description: 'Salesforce callback token'
-        )
+    options {
+        skipDefaultCheckout(true)
+        timestamps()
+        disableConcurrentBuilds()
     }
 
-environment {
-    // Salesforce Request Org
-    SF_REQUEST_INSTANCE_URL = 'https://orgfarm-6704cb7e5c-dev-ed.develop.my.salesforce.com'
-    SF_REQUEST_USERNAME = 'sourav897887.edef5f5919ca@agentforce.com'
-
-    // Salesforce QA Org
-    SF_QA_INSTANCE_URL = 'https://orgfarm-e97aa098f3-dev-ed.develop.my.salesforce.com'
-    SF_QA_USERNAME = 'dharsaikat13.73ac65b16a40@agentforce.com'
-}
+    environment {
+        SF_QA_INSTANCE_URL = 'https://orgfarm-6704cb7e5c-dev-ed.develop.my.salesforce.com'
+        SF_QA_USERNAME = 'sourav897887.edef5f5919ca@agentforce.com'
+        SF_PROJECT_DIR = 'Salesforce_POC'
+        SF_ORG_ALIAS = 'qa'
+    }
 
     stages {
 
-        stage('Authenticate') {
-    steps {
-        withCredentials([
-            string(
-                credentialsId: 'sf-request-client-id',
-                variable: 'SF_REQUEST_CLIENT_ID'
-            ),
-            file(
-                credentialsId: 'sf-request-jwt-key',
-                variable: 'SF_REQUEST_KEY'
-            ),
-            string(
-                credentialsId: 'sf-qa-client-id',
-                variable: 'SF_QA_CLIENT_ID'
-            ),
-            file(
-                credentialsId: 'sf-qa-jwt-key',
-                variable: 'SF_QA_KEY'
-            )
-        ]) {
-            bat '''
-                @echo off
+        stage('Checkout GitHub') {
+            steps {
+                echo 'Checking out GitHub QA branch...'
 
-                echo Authenticating Salesforce Request Org...
+                checkout scm
 
-                sf org login jwt ^
-                  --client-id "%SF_REQUEST_CLIENT_ID%" ^
-                  --jwt-key-file "%SF_REQUEST_KEY%" ^
-                  --username "%SF_REQUEST_USERNAME%" ^
-                  --instance-url "%SF_REQUEST_INSTANCE_URL%" ^
-                  --alias request-org ^
-                  --set-default
-
-                if errorlevel 1 exit /b 1
-
-                echo Authenticating Salesforce QA Org...
-
-                sf org login jwt ^
-                  --client-id "%SF_QA_CLIENT_ID%" ^
-                  --jwt-key-file "%SF_QA_KEY%" ^
-                  --username "%SF_QA_USERNAME%" ^
-                  --instance-url "%SF_QA_INSTANCE_URL%" ^
-                  --alias qa
-
-                if errorlevel 1 exit /b 1
-
-                echo Salesforce authentication completed.
-
-                sf org list
-            '''
+                bat '''
+                    @echo off
+                    echo Current Commit:
+                    git rev-parse HEAD
+                    if errorlevel 1 exit /b 1
+                '''
+            }
         }
-    }
-}
 
-        stage('Prepare and validate') {
+        stage('Verify Salesforce CLI') {
+            steps {
+                bat '''
+                    @echo off
+
+                    sf --version
+                    if errorlevel 1 exit /b 1
+
+                    echo Salesforce CLI verified.
+                '''
+            }
+        }
+
+        stage('Authenticate Salesforce QA') {
             steps {
                 withCredentials([
                     string(
-                        credentialsId: 'github-token',
-                        variable: 'GITHUB_TOKEN'
+                        credentialsId: 'sf-qa-client-id',
+                        variable: 'SF_QA_CLIENT_ID'
+                    ),
+                    file(
+                        credentialsId: 'sf-qa-jwt-key',
+                        variable: 'SF_QA_KEY'
                     )
                 ]) {
+                    bat '''
+                        @echo off
 
-                    sh '''
-                        set -e
+                        echo Authenticating Salesforce QA...
 
-                        echo "Preparing GitHub PR deployment..."
+                        sf org login jwt ^
+                          --client-id "%SF_QA_CLIENT_ID%" ^
+                          --jwt-key-file "%SF_QA_KEY%" ^
+                          --username "%SF_QA_USERNAME%" ^
+                          --instance-url "%SF_QA_INSTANCE_URL%" ^
+                          --alias "%SF_ORG_ALIAS%" ^
+                          --set-default
 
-                        rm -rf workspace
+                        if errorlevel 1 exit /b 1
 
-                        git clone "https://github.com/${GITHUB_REPO}.git" workspace
-
-                        cd workspace
-
-                        git fetch origin "pull/${PR_ID}/merge"
-
-                        MERGE_SHA="$(git rev-parse FETCH_HEAD)"
-
-                        git checkout "$MERGE_SHA"
-
-                        git diff --name-only "$MERGE_SHA^1" "$MERGE_SHA" > qa-changed-files.txt
-
-                        python3 ../scripts/python/prepare_package.py \
-                          --changed-files qa-changed-files.txt \
-                          --output manifest/qa-package.xml
-
-                        echo "QA package preparation completed."
+                        echo Salesforce QA authentication successful.
                     '''
                 }
             }
         }
 
-        stage('Deploy to QA') {
+        stage('Verify Salesforce Connection') {
             steps {
-                withCredentials([
+                bat '''
+                    @echo off
 
-                    string(
-                        credentialsId: 'sf-request-client-id',
-                        variable: 'SF_REQUEST_CLIENT_ID'
-                    ),
+                    sf org display --target-org "%SF_ORG_ALIAS%"
 
-                    file(
-                        credentialsId: 'sf-request-jwt-key',
-                        variable: 'SF_REQUEST_KEY'
+                    if errorlevel 1 exit /b 1
+                '''
+            }
+        }
+
+        stage('Validate Salesforce Project') {
+            steps {
+                bat '''
+                    @echo off
+
+                    if not exist "%SF_PROJECT_DIR%\\sfdx-project.json" (
+                        echo ERROR: sfdx-project.json not found.
+                        exit /b 1
                     )
 
-                ]) {
+                    if not exist "%SF_PROJECT_DIR%\\force-app" (
+                        echo ERROR: force-app directory not found.
+                        exit /b 1
+                    )
 
-                    sh '''
-                        set -e
+                    echo Salesforce project structure verified.
+                '''
+            }
+        }
 
-                        echo "Starting Salesforce QA deployment..."
+        stage('Deploy GitHub Changes to QA') {
+            steps {
+                dir("${env.SF_PROJECT_DIR}") {
+                    bat '''
+                        @echo off
 
-                        cd workspace
+                        echo Starting Salesforce QA deployment...
 
-                        sf project deploy start \
-                          --manifest manifest/qa-package.xml \
-                          --target-org qa \
-                          --test-level RunLocalTests \
+                        sf project deploy start ^
+                          --source-dir force-app ^
+                          --target-org "%SF_ORG_ALIAS%" ^
+                          --test-level RunLocalTests ^
                           --wait 60
 
-                        echo "QA deployment completed successfully."
+                        if errorlevel 1 exit /b 1
 
-                        cd ..
-
-                        sf org login jwt \
-                          --client-id "$SF_REQUEST_CLIENT_ID" \
-                          --jwt-key-file "$SF_REQUEST_KEY" \
-                          --username "$SF_REQUEST_USERNAME" \
-                          --instance-url "$SF_REQUEST_INSTANCE_URL" \
-                          --alias request-org
-
-                        SF_REQUEST_ACCESS_TOKEN="$(
-                            sf org display \
-                              --target-org request-org \
-                              --json |
-                            python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["accessToken"])'
-                        )"
-
-                        export SF_REQUEST_ACCESS_TOKEN
-
-                        python3 scripts/python/salesforce_files.py callback \
-                          --request-id "$SF_REQUEST_ID" \
-                          --callback-token "$CALLBACK_TOKEN" \
-                          --status Success \
-                          --result "QA deployment completed" \
-                          --build-url "$BUILD_URL" \
-                          --build-number "$BUILD_NUMBER" \
-                          --commit-sha "$(git -C workspace rev-parse HEAD)"
+                        echo Salesforce QA deployment successful.
                     '''
                 }
             }
@@ -195,44 +133,16 @@ environment {
     }
 
     post {
+        success {
+            echo 'SUCCESS: GitHub metadata deployed to Salesforce QA.'
+        }
+
         failure {
-            withCredentials([
-                string(
-                    credentialsId: 'sf-request-client-id',
-                    variable: 'SF_REQUEST_CLIENT_ID'
-                ),
-                file(
-                    credentialsId: 'sf-request-jwt-key',
-                    variable: 'SF_REQUEST_KEY'
-                )
-            ]) {
-                sh '''
-                    sf org login jwt \
-                      --client-id "$SF_REQUEST_CLIENT_ID" \
-                      --jwt-key-file "$SF_REQUEST_KEY" \
-                      --username "$SF_REQUEST_USERNAME" \
-                      --instance-url "$SF_REQUEST_INSTANCE_URL" \
-                      --alias request-org
+            echo 'FAILED: Check Jenkins Console Output for deployment errors.'
+        }
 
-                    SF_REQUEST_ACCESS_TOKEN="$(
-                        sf org display \
-                          --target-org request-org \
-                          --json |
-                        python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["accessToken"])'
-                    )"
-
-                    export SF_REQUEST_ACCESS_TOKEN
-
-                    python3 scripts/python/salesforce_files.py callback \
-                      --request-id "$SF_REQUEST_ID" \
-                      --callback-token "$CALLBACK_TOKEN" \
-                      --status Failed \
-                      --result "QA deployment failed" \
-                      --build-url "$BUILD_URL" \
-                      --build-number "$BUILD_NUMBER" \
-                      --error "Jenkins QA deployment stage failed"
-                '''
-            }
+        always {
+            echo 'Jenkins pipeline execution completed.'
         }
     }
 }
