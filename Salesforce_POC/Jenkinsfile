@@ -1,1377 +1,302 @@
-/****************************************************************************************
- * Name        : Jenkinsfile
- * Application : Salesforce CI/CD - QA POC Deployment Pipeline
- * Environment : QA
- *
- * PURPOSE
- * -------
- * 1. Deploy the latest merged PR or selected merged PRs.
- * 2. Support optional selective component deployment.
- * 3. Generate a delta using sfdx-git-delta.
- * 4. Support Source and MDAPI deployment strategies.
- * 5. Compare selected metadata against the QA org.
- * 6. Run Salesforce Code Analyzer.
- * 7. Validate deployments using RunLocalTests.
- * 8. Quick deploy successful validations.
- * 9. Archive manifests, commit logs, test results and deployment reports.
- *
- * IMPORTANT
- * ---------
- * Existing GitHub and Salesforce credentials are preserved.
- * Existing Salesforce username, URL and alias are preserved.
- * Windows Jenkins agent and PowerShell are used.
- *
- * GitHub PRs must use standard merge commits.
- * Metadata deletions are rejected.
- * Selected PR cherry-pick conflicts fail the build.
- ****************************************************************************************/
-
 pipeline {
-
     agent any
 
     options {
         timestamps()
         skipDefaultCheckout(true)
         disableConcurrentBuilds()
-        buildDiscarder(logRotator(numToKeepStr: '30'))
     }
 
     parameters {
-
-        choice(
-            name: 'DEPLOY_MODE',
-            choices: [
-                'LATEST_MERGE',
-                'PR_DEPLOY'
-            ],
-            description: 'Deploy latest merged PR or specific merged PRs'
-        )
-
         string(
-            name: 'PR_NUMBERS',
-            defaultValue: '',
-            description: 'Comma-separated PR numbers. Example: 7,8,10'
-        )
-
-        choice(
-            name: 'DEPLOY_STRATEGY',
-            choices: [
-                'source',
-                'mdapi'
-            ],
-            description: 'Deployment strategy'
-        )
-
-        booleanParam(
-            name: 'SELECTIVE_COMPONENT_DEPLOY',
-            defaultValue: false,
-            description: 'Deploy only selected metadata components'
-        )
-
-        string(
-            name: 'COMPONENT_NAMES',
-            defaultValue: '',
-            description: 'Example: AccountTrigger,ContactHelper,Account.MyRule'
-        )
-
-        booleanParam(
-            name: 'RUN_CODE_ANALYSIS',
-            defaultValue: true,
-            description: 'Run Salesforce Code Analyzer before validation'
-        )
-
-        booleanParam(
-            name: 'DEPLOY_AFTER_VALIDATION',
-            defaultValue: true,
-            description: 'Quick deploy after successful validation'
+            name: 'PR_NUMBER',
+            defaultValue: '7',
+            description: 'Enter merged GitHub PR number'
         )
     }
 
     environment {
-
-        // Existing GitHub configuration - unchanged
         GIT_REPO = 'https://github.com/Dharsaikat13/sfdc-POC.git'
 
-        GIT_BRANCH = 'QA'
-
-        // Existing Salesforce configuration - unchanged
         SF_ALIAS = 'qa'
 
         SF_USERNAME = 'sourav897887.edef5f5919ca@agentforce.com'
 
         SF_INSTANCE_URL = 'https://login.salesforce.com'
 
-        // Salesforce project structure
         PROJECT_DIR = 'Salesforce_POC'
-
-        SOURCE_DIR = 'Salesforce_POC/force-app'
-
-        DELTA_DIR = 'Salesforce_POC/delta'
-
-        // Generated artifacts
-        MANIFEST = 'delta/package/package.xml'
-
-        VALIDATION_JOB_ID = ''
-
-        HAS_CHANGES = 'false'
-
-        DELTA_FROM = ''
-
-        DELTA_TO = ''
     }
 
     stages {
 
-        /*****************************************************************
-         * STAGE 1 - CHECKOUT QA
-         *****************************************************************/
-
         stage('Checkout QA') {
-
             steps {
-
                 deleteDir()
 
-                git(
-                    branch: 'QA',
+                git branch: 'QA',
                     credentialsId: 'git-token',
                     url: "${GIT_REPO}"
-                )
-
-                bat '''
-                @echo off
-                git status --short
-                git branch --show-current
-                git log -1 --format="%%H %%s"
-                '''
 
                 echo 'QA branch checkout completed.'
             }
         }
 
-        /*****************************************************************
-         * STAGE 2 - VALIDATE PARAMETERS
-         *****************************************************************/
-
-        stage('Validate Parameters') {
-
-            steps {
-
-                script {
-
-                    if (params.DEPLOY_MODE == 'PR_DEPLOY') {
-
-                        if (!params.PR_NUMBERS?.trim()) {
-                            error(
-                                'PR_NUMBERS is required for PR_DEPLOY.'
-                            )
-                        }
-
-                        def prs = params.PR_NUMBERS
-                            .split(',')
-                            .collect { it.trim() }
-
-                        if (prs.any { !(it ==~ /[1-9][0-9]*/) }) {
-                            error(
-                                'PR_NUMBERS must contain valid numeric PR numbers.'
-                            )
-                        }
-                    }
-
-                    if (params.SELECTIVE_COMPONENT_DEPLOY) {
-
-                        if (!params.COMPONENT_NAMES?.trim()) {
-                            error(
-                                'COMPONENT_NAMES is required for selective deployment.'
-                            )
-                        }
-
-                        def components = params.COMPONENT_NAMES
-                            .split(',')
-                            .collect { it.trim() }
-
-                        if (components.any { !it }) {
-                            error(
-                                'COMPONENT_NAMES contains an empty component name.'
-                            )
-                        }
-                    }
-
-                    echo "Deployment Mode: ${params.DEPLOY_MODE}"
-
-                    echo "Deployment Strategy: ${params.DEPLOY_STRATEGY}"
-
-                    echo "Selective Deployment: ${params.SELECTIVE_COMPONENT_DEPLOY}"
-
-                    echo "PR Numbers: ${params.PR_NUMBERS}"
-
-                    echo "Components: ${params.COMPONENT_NAMES}"
-                }
-            }
-        }
-
-        /*****************************************************************
-         * STAGE 3 - PREPARE POWERSHELL DEPLOYMENT SCRIPT
-         *****************************************************************/
-
-        stage('Prepare Deployment Scripts') {
-
-            steps {
-
-                writeFile(
-                    file: 'qa-deploy.ps1',
-                    encoding: 'UTF-8',
-                    text: '''
-param(
-    [Parameter(Mandatory=$true)]
-    [string]$Step
-)
-
-$ErrorActionPreference = "Stop"
-
-$ProjectDir = "Salesforce_POC"
-$SourceDir = "Salesforce_POC/force-app"
-$DeltaDir = "Salesforce_POC/delta"
-
-function Invoke-Native {
-
-    param(
-        [scriptblock]$Command
-    )
-
-    & $Command
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Command failed with exit code $LASTEXITCODE"
-    }
-}
-
-function Get-MergeCommits {
-
-    $lines = @(
-        git log --first-parent --merges --format="%H%x09%s" QA
-    )
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Unable to read QA merge history."
-    }
-
-    $results = @()
-
-    foreach ($line in $lines) {
-
-        $parts = $line -split "`t", 2
-
-        if ($parts.Count -ne 2) {
-            continue
-        }
-
-        if ($parts[1] -match '^Merge pull request #([0-9]+)\\b') {
-
-            $results += [PSCustomObject]@{
-                PR = $Matches[1]
-                SHA = $parts[0]
-            }
-        }
-    }
-
-    return $results
-}
-
-function Resolve-PRs {
-
-    $merges = @(Get-MergeCommits)
-
-    if ($merges.Count -eq 0) {
-        throw "No standard GitHub PR merge commits found on QA."
-    }
-
-    if ($env:DEPLOY_MODE -eq "LATEST_MERGE") {
-
-        return @($merges[0])
-    }
-
-    $requested = @(
-        $env:PR_NUMBERS.Split(",") |
-        ForEach-Object { $_.Trim() } |
-        Select-Object -Unique
-    )
-
-    $selected = @()
-
-    foreach ($pr in $requested) {
-
-        $match = @(
-            $merges |
-            Where-Object { $_.PR -eq $pr }
-        )
-
-        if ($match.Count -ne 1) {
-            throw "PR #$pr was not found uniquely in QA merge history."
-        }
-
-        $selected += $match[0]
-    }
-
-    # Apply selected PRs in QA merge-history order, oldest first.
-    $ordered = @()
-
-    [array]::Reverse($merges)
-
-    foreach ($merge in $merges) {
-
-        if ($requested -contains $merge.PR) {
-            $ordered += $merge
-        }
-    }
-
-    return $ordered
-}
-
-function Get-Parents {
-
-    param([string]$Commit)
-
-    $line = git rev-list --parents -n 1 $Commit
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Cannot read parents of $Commit."
-    }
-
-    $parts = $line.Trim() -split "\\s+"
-
-    if ($parts.Count -ne 3) {
-        throw "Only standard two-parent GitHub merge commits are supported."
-    }
-
-    return @{
-        First = $parts[1]
-        Second = $parts[2]
-    }
-}
-
-function Save-CommitHistory {
-
-    param($Selected)
-
-    $lines = @()
-
-    foreach ($item in $Selected) {
-
-        $parents = Get-Parents $item.SHA
-
-        $lines += "PR #$($item.PR) - Merge $($item.SHA)"
-
-        $commits = @(
-            git log --format="%h | %an | %ad | %s" `
-                --date=short `
-                "$($parents.First)..$($parents.Second)"
-        )
-
-        if ($LASTEXITCODE -ne 0) {
-            throw "Unable to read commits for PR #$($item.PR)."
-        }
-
-        foreach ($commit in $commits) {
-            $lines += "PR #$($item.PR) | $commit"
-        }
-
-        $lines += ""
-    }
-
-    $lines | Set-Content "commits.txt" -Encoding UTF8
-}
-
-function Select-PRChanges {
-
-    $selected = @(Resolve-PRs)
-
-    if ($selected.Count -eq 0) {
-        throw "No PR selected."
-    }
-
-    Save-CommitHistory $selected
-
-    Write-Host "Selected PRs:"
-
-    foreach ($item in $selected) {
-        Write-Host "PR #$($item.PR) - $($item.SHA)"
-    }
-
-    $first = $selected[0]
-
-    $firstParents = Get-Parents $first.SHA
-
-    $base = $firstParents.First
-
-    # Check deletions in every selected PR.
-    foreach ($item in $selected) {
-
-        $parents = Get-Parents $item.SHA
-
-        $deleted = @(
-            git diff --name-only --diff-filter=D `
-                $parents.First $item.SHA `
-                -- $SourceDir
-        )
-
-        if ($LASTEXITCODE -ne 0) {
-            throw "Unable to inspect PR #$($item.PR)."
-        }
-
-        if ($deleted.Count -gt 0) {
-            throw "PR #$($item.PR) contains deleted metadata. Destructive deployment is disabled."
-        }
-    }
-
-    # Preserve only selected PR changes in an isolated history.
-    Invoke-Native {
-        git -c core.autocrlf=false checkout --detach --force $base
-    }
-
-    foreach ($item in $selected) {
-
-        Write-Host "Applying PR #$($item.PR)"
-
-        & git -c user.name=Jenkins `
-            -c user.email=jenkins@localhost `
-            cherry-pick -m 1 $item.SHA
-
-        if ($LASTEXITCODE -ne 0) {
-
-            git cherry-pick --abort 2>$null
-
-            throw "Cherry-pick failed for PR #$($item.PR). Resolve the conflict in source control."
-        }
-    }
-
-    $target = (git rev-parse HEAD).Trim()
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Unable to resolve selected deployment commit."
-    }
-
-    $base | Set-Content "delta-from.txt"
-    $target | Set-Content "delta-to.txt"
-
-    Write-Host "Delta From: $base"
-    Write-Host "Delta To: $target"
-}
-
-function Generate-Delta {
-
-    $base = (Get-Content "delta-from.txt" -Raw).Trim()
-    $target = (Get-Content "delta-to.txt" -Raw).Trim()
-
-    if (Test-Path $DeltaDir) {
-        Remove-Item $DeltaDir -Recurse -Force
-    }
-
-    New-Item -ItemType Directory `
-        -Path $DeltaDir -Force | Out-Null
-
-    Invoke-Native {
-        sf sgd source delta `
-            --from $base `
-            --to $target `
-            --repo-dir . `
-            --source-dir $SourceDir `
-            --output-dir $DeltaDir
-    }
-
-    $manifest = Join-Path $DeltaDir "package/package.xml"
-
-    if (!(Test-Path $manifest)) {
-        throw "Delta package.xml was not generated."
-    }
-
-    [xml]$xml = Get-Content $manifest
-
-    $members = @(
-        $xml.SelectNodes("//*[local-name()='members']")
-    )
-
-    if ($members.Count -eq 0) {
-
-        "false" | Set-Content "has-changes.txt"
-
-        Write-Host "No deployable metadata changes found."
-
-        return
-    }
-
-    "true" | Set-Content "has-changes.txt"
-
-    Write-Host "Generated Delta Manifest:"
-    Get-Content $manifest
-}
-
-function Filter-Components {
-
-    $manifest = Join-Path $DeltaDir "package/package.xml"
-
-    if ($env:SELECTIVE_COMPONENT_DEPLOY -ne "true") {
-        Write-Host "Selective deployment disabled."
-        return
-    }
-
-    [xml]$xml = Get-Content $manifest
-
-    $requested = @(
-        $env:COMPONENT_NAMES.Split(",") |
-        ForEach-Object { $_.Trim() } |
-        Select-Object -Unique
-    )
-
-    $matched = @()
-
-    $types = @(
-        $xml.SelectNodes("//*[local-name()='types']")
-    )
-
-    foreach ($type in $types) {
-
-        $members = @(
-            $type.SelectNodes("*[local-name()='members']")
-        )
-
-        foreach ($member in $members) {
-
-            if ($requested -contains $member.InnerText.Trim()) {
-
-                $matched += $member.InnerText.Trim()
-
-            }
-            else {
-
-                [void]$type.RemoveChild($member)
-            }
-        }
-
-        $remaining = @(
-            $type.SelectNodes("*[local-name()='members']")
-        )
-
-        if ($remaining.Count -eq 0) {
-            [void]$type.ParentNode.RemoveChild($type)
-        }
-    }
-
-    $missing = @(
-        $requested |
-        Where-Object { $matched -notcontains $_ }
-    )
-
-    if ($missing.Count -gt 0) {
-        throw "Components not found in PR delta: $($missing -join ', ')"
-    }
-
-    $filtered = Join-Path $DeltaDir "package/package-filtered.xml"
-
-    $xml.Save($filtered)
-
-    Write-Host "Filtered Manifest:"
-    Get-Content $filtered
-}
-
-function Prepare-SourcePackage {
-
-    $manifest = Join-Path $DeltaDir "package/package.xml"
-
-    if ($env:SELECTIVE_COMPONENT_DEPLOY -eq "true") {
-        $manifest = Join-Path $DeltaDir "package/package-filtered.xml"
-    }
-
-    $manifest | Set-Content "active-manifest.txt"
-
-    # Convert selected manifest members to MDAPI.
-    # This prevents unrelated delta components from entering
-    # the MDAPI deployment package.
-    $output = Join-Path $ProjectDir "mdapi_out"
-
-    if (Test-Path $output) {
-        Remove-Item $output -Recurse -Force
-    }
-
-    Push-Location $ProjectDir
-
-    try {
-
-        $relativeManifest = $manifest.Substring(
-            ($ProjectDir + "/").Length
-        ).Replace("\\", "/")
-
-        Invoke-Native {
-            sf project convert source `
-                --manifest $relativeManifest `
-                --output-dir mdapi_out
-        }
-
-    }
-    finally {
-        Pop-Location
-    }
-
-    if (!(Test-Path (Join-Path $output "package.xml"))) {
-        throw "MDAPI package was not created."
-    }
-}
-
-function Compare-Org {
-
-    $manifest = (Get-Content "active-manifest.txt" -Raw).Trim()
-
-    $relativeManifest = $manifest.Substring(
-        ($ProjectDir + "/").Length
-    ).Replace("\\", "/")
-
-    Push-Location $ProjectDir
-
-    try {
-
-        if (Test-Path "org_mdapi") {
-            Remove-Item "org_mdapi" -Recurse -Force
-        }
-
-        New-Item -ItemType Directory `
-            -Path "org_mdapi" -Force | Out-Null
-
-        # Retrieval may report missing components if metadata is new.
-        & sf project retrieve start `
-            --manifest $relativeManifest `
-            --target-org $env:SF_ALIAS `
-            --target-metadata-dir org_mdapi `
-            --unzip `
-            --wait 30
-
-        $retrieveCode = $LASTEXITCODE
-
-        if ($retrieveCode -ne 0) {
-            Write-Warning "Org retrieval reported an error. Review before deployment."
-            throw "QA org comparison could not complete reliably."
-        }
-
-        $repoFiles = @(
-            Get-ChildItem "mdapi_out" -Recurse -File
-        )
-
-        $report = @()
-
-        foreach ($file in $repoFiles) {
-
-            $relative = $file.FullName.Substring(
-                (Resolve-Path "mdapi_out").Path.Length
-            ).TrimStart("\\", "/")
-
-            $orgFile = Join-Path "org_mdapi" $relative
-
-            if (!(Test-Path $orgFile)) {
-
-                $report += "NOT FOUND IN ORG: $relative"
-
-                continue
-            }
-
-            $repoHash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash
-
-            $orgHash = (Get-FileHash $orgFile -Algorithm SHA256).Hash
-
-            if ($repoHash -ne $orgHash) {
-
-                $report += "DIFFERENT: $relative"
-
-            }
-            else {
-
-                $report += "MATCHED: $relative"
-            }
-        }
-
-        $report | Set-Content "org-diff.txt"
-
-        Get-Content "org-diff.txt"
-
-    }
-    finally {
-        Pop-Location
-    }
-}
-
-function Run-CodeAnalysis {
-
-    Push-Location $ProjectDir
-
-    try {
-
-        if (Test-Path "code-analysis") {
-            Remove-Item "code-analysis" -Recurse -Force
-        }
-
-        New-Item -ItemType Directory `
-            -Path "code-analysis" -Force | Out-Null
-
-        Invoke-Native {
-            sf code-analyzer run `
-                --workspace mdapi_out `
-                --rule-selector Recommended `
-                --output-file code-analysis/report.html
-        }
-
-        Write-Host "Code analysis completed."
-
-    }
-    finally {
-        Pop-Location
-    }
-}
-
-function Validate-Deployment {
-
-    $strategy = $env:DEPLOY_STRATEGY
-
-    Push-Location $ProjectDir
-
-    try {
-
-        if (Test-Path "test-results") {
-            Remove-Item "test-results" -Recurse -Force
-        }
-
-        New-Item -ItemType Directory `
-            -Path "test-results" -Force | Out-Null
-
-        $args = @(
-            "project", "deploy", "validate"
-        )
-
-        if ($strategy -eq "mdapi") {
-
-            $args += @(
-                "--metadata-dir",
-                "mdapi_out"
-            )
-
-        }
-        else {
-
-            $manifest = (Get-Content "../active-manifest.txt" -Raw).Trim()
-
-            $relativeManifest = $manifest.Substring(
-                ($ProjectDir + "/").Length
-            ).Replace("\\", "/")
-
-            $args += @(
-                "--manifest",
-                $relativeManifest
-            )
-        }
-
-        $args += @(
-            "--target-org", $env:SF_ALIAS,
-            "--test-level", "RunLocalTests",
-            "--wait", "120",
-            "--junit",
-            "--coverage-formatters", "cobertura",
-            "--results-dir", "test-results",
-            "--json"
-        )
-
-        $output = & sf @args 2>&1
-
-        $exitCode = $LASTEXITCODE
-
-        $output | Out-File `
-            "validate.json" `
-            -Encoding UTF8
-
-        if ($exitCode -ne 0) {
-            throw "Salesforce deployment validation failed. See validate.json."
-        }
-
-        $json = Get-Content "validate.json" -Raw |
-            ConvertFrom-Json
-
-        if ($json.status -ne 0) {
-            throw "Salesforce validation returned an unsuccessful status."
-        }
-
-        $result = $json.result
-
-        if (!$result.id) {
-            throw "Validation job ID was not returned."
-        }
-
-        if ($result.success -ne $true) {
-            throw "Salesforce validation did not report success."
-        }
-
-        $result.id | Set-Content "../validation-job-id.txt"
-
-        Write-Host "Validation successful."
-        Write-Host "Validation Job ID: $($result.id)"
-
-    }
-    finally {
-        Pop-Location
-    }
-}
-
-function Quick-Deploy {
-
-    $jobId = (Get-Content "validation-job-id.txt" -Raw).Trim()
-
-    if (!$jobId) {
-        throw "Validation job ID is missing."
-    }
-
-    Push-Location $ProjectDir
-
-    try {
-
-        Invoke-Native {
-            sf project deploy quick `
-                --job-id $jobId `
-                --target-org $env:SF_ALIAS `
-                --wait 60
-        }
-
-        Write-Host "Quick deployment completed successfully."
-
-    }
-    finally {
-        Pop-Location
-    }
-}
-
-switch ($Step) {
-
-    "select-pr" {
-        Select-PRChanges
-    }
-
-    "delta" {
-        Generate-Delta
-    }
-
-    "filter" {
-        Filter-Components
-    }
-
-    "prepare" {
-        Prepare-SourcePackage
-    }
-
-    "compare" {
-        Compare-Org
-    }
-
-    "analyze" {
-        Run-CodeAnalysis
-    }
-
-    "validate" {
-        Validate-Deployment
-    }
-
-    "deploy" {
-        Quick-Deploy
-    }
-
-    default {
-        throw "Unknown pipeline step: $Step"
-    }
-}
-'''
-                )
-            }
-        }
-
-        /*****************************************************************
-         * STAGE 4 - VERIFY PREREQUISITES
-         *****************************************************************/
-
-        stage('Verify Prerequisites') {
-
-            steps {
-
-                bat '''
-                @echo off
-
-                git --version
-                if errorlevel 1 exit /b 1
-
-                sf --version
-                if errorlevel 1 exit /b 1
-
-                sf sgd source delta --help >nul
-                if errorlevel 1 exit /b 1
-
-                powershell -NoProfile -Command "$PSVersionTable.PSVersion"
-                if errorlevel 1 exit /b 1
-                '''
-
-                script {
-
-                    if (params.RUN_CODE_ANALYSIS) {
-
-                        bat '''
-                        @echo off
-                        sf code-analyzer run --help >nul
-                        if errorlevel 1 exit /b 1
-                        '''
-                    }
-                }
-            }
-        }
-
-        /*****************************************************************
-         * STAGE 5 - AUTHENTICATE SALESFORCE
-         *****************************************************************/
-
         stage('Authenticate Salesforce') {
-
             steps {
-
                 withCredentials([
-
                     string(
                         credentialsId: 'sf-qa-client-id',
                         variable: 'SF_QA_CLIENT_ID'
                     ),
-
                     file(
                         credentialsId: 'sf-qa-jwt-key',
                         variable: 'SF_QA_KEY'
                     )
-
                 ]) {
-
                     bat '''
-                    @echo off
+                        @echo off
 
-                    sf org login jwt ^
-                        --client-id "%SF_QA_CLIENT_ID%" ^
-                        --jwt-key-file "%SF_QA_KEY%" ^
-                        --username "%SF_USERNAME%" ^
-                        --instance-url "%SF_INSTANCE_URL%" ^
-                        --alias "%SF_ALIAS%"
+                        sf org login jwt ^
+                          --client-id "%SF_QA_CLIENT_ID%" ^
+                          --jwt-key-file "%SF_QA_KEY%" ^
+                          --username "%SF_USERNAME%" ^
+                          --instance-url "%SF_INSTANCE_URL%" ^
+                          --alias "%SF_ALIAS%"
 
-                    if errorlevel 1 exit /b 1
-
-                    sf org display --target-org "%SF_ALIAS%"
-
-                    if errorlevel 1 exit /b 1
+                        if errorlevel 1 exit /b 1
                     '''
                 }
             }
         }
 
-        /*****************************************************************
-         * STAGE 6 - IDENTIFY AND PREPARE SELECTED PRs
-         *****************************************************************/
-
-        stage('Identify Selected PR Changes') {
-
+        stage('Deploy Selected PR') {
             steps {
-
                 script {
 
-                    withEnv([
-                        "DEPLOY_MODE=${params.DEPLOY_MODE}",
-                        "PR_NUMBERS=${params.PR_NUMBERS}"
-                    ]) {
+                    if (!(params.PR_NUMBER ==~ /[1-9][0-9]*/)) {
+                        error('Invalid PR number.')
+                    }
 
+                    writeFile file: 'deploy-pr.ps1', text: '''
+$ErrorActionPreference = "Stop"
+
+$pr = $env:PR_NUMBER
+$project = $env:PROJECT_DIR
+
+Write-Host "=================================="
+Write-Host "Salesforce QA PR Deployment"
+Write-Host "Selected PR: $pr"
+Write-Host "=================================="
+
+# Verify Salesforce CLI
+sf --version
+
+if ($LASTEXITCODE -ne 0) {
+    throw "Salesforce CLI is unavailable."
+}
+
+# Check SFDX Git Delta plugin
+sf sgd source delta --help *> $null
+
+if ($LASTEXITCODE -ne 0) {
+
+    Write-Host "Installing SFDX Git Delta..."
+
+    sf plugins install sfdx-git-delta
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "SFDX Git Delta installation failed."
+    }
+
+    sf sgd source delta --help *> $null
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "SFDX Git Delta is still unavailable."
+    }
+}
+
+Write-Host "SFDX Git Delta is available."
+
+# Find the selected PR merge commit
+$commits = @(
+    git log --first-parent --format="%H" `
+        --fixed-strings `
+        --grep="Merge pull request #$pr "
+)
+
+if ($LASTEXITCODE -ne 0 -or $commits.Count -ne 1) {
+    throw "Merged PR #$pr not found uniquely in QA."
+}
+
+$merge = $commits[0]
+
+# Identify QA before the merge
+$parentLine = git rev-list --parents -n 1 $merge
+
+if ($LASTEXITCODE -ne 0) {
+    throw "Unable to identify merge parents."
+}
+
+$parents = $parentLine -split " "
+
+if ($parents.Count -ne 3) {
+    throw "Only standard two-parent PR merges are supported."
+}
+
+$base = $parents[1]
+
+Write-Host "PR Number: $pr"
+Write-Host "Base Commit: $base"
+Write-Host "Merge Commit: $merge"
+
+# Prevent accidental destructive deployments
+$deleted = @(
+    git diff --name-only --diff-filter=D `
+        $base $merge -- "$project/force-app"
+)
+
+if ($LASTEXITCODE -ne 0) {
+    throw "Unable to inspect PR deletions."
+}
+
+if ($deleted.Count -gt 0) {
+    throw "PR contains deleted metadata. Destructive deployment is not configured."
+}
+
+# Checkout exact PR merge commit
+git checkout --detach $merge
+
+if ($LASTEXITCODE -ne 0) {
+    throw "Unable to checkout selected PR."
+}
+
+# Verify Salesforce project
+if (!(Test-Path "$project/sfdx-project.json")) {
+    throw "Salesforce project not found."
+}
+
+# Prepare delta directory
+$delta = "$project/delta"
+
+if (Test-Path $delta) {
+    Remove-Item $delta -Recurse -Force
+}
+
+New-Item -ItemType Directory -Path $delta -Force |
+    Out-Null
+
+Write-Host "Generating metadata delta..."
+
+# Generate delta for selected PR only
+sf sgd source delta `
+    --from $base `
+    --to $merge `
+    --repo-dir . `
+    --source-dir "$project/force-app" `
+    --output-dir "$delta"
+
+if ($LASTEXITCODE -ne 0) {
+    throw "Delta generation failed."
+}
+
+# Verify package.xml
+$manifest = "$delta/package/package.xml"
+
+if (!(Test-Path $manifest)) {
+    throw "package.xml was not generated."
+}
+
+[xml]$xml = Get-Content $manifest
+
+$members = @(
+    $xml.SelectNodes("//*[local-name()='members']")
+)
+
+if ($members.Count -eq 0) {
+    throw "No deployable metadata found for PR #$pr."
+}
+
+# Check generated destructive manifests
+$destructiveFiles = @(
+    "$delta/destructiveChanges/destructiveChanges.xml",
+    "$delta/destructiveChanges/destructiveChangesPre.xml",
+    "$delta/destructiveChanges/destructiveChangesPost.xml"
+)
+
+foreach ($file in $destructiveFiles) {
+    if (Test-Path $file) {
+        [xml]$destructiveXml = Get-Content $file
+
+        $deletedMembers = @(
+            $destructiveXml.SelectNodes(
+                "//*[local-name()='members']"
+            )
+        )
+
+        if ($deletedMembers.Count -gt 0) {
+            throw "Destructive metadata detected: $file"
+        }
+    }
+}
+
+Write-Host "=================================="
+Write-Host "Selected PR Metadata"
+Write-Host "=================================="
+
+Get-Content $manifest
+
+# Deploy selected metadata
+Push-Location $project
+
+try {
+
+    Write-Host "Deploying PR #$pr to Salesforce QA..."
+
+    sf project deploy start `
+        --manifest delta/package/package.xml `
+        --target-org qa `
+        --test-level RunLocalTests `
+        --wait 30
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Salesforce deployment failed."
+    }
+
+    Write-Host "=================================="
+    Write-Host "PR #$pr DEPLOYED SUCCESSFULLY"
+    Write-Host "=================================="
+
+}
+finally {
+    Pop-Location
+}
+'''
+
+                    withEnv(["PR_NUMBER=${params.PR_NUMBER}"]) {
                         bat '''
-                        @echo off
+                            @echo off
 
-                        powershell -NoProfile ^
-                            -ExecutionPolicy Bypass ^
-                            -File qa-deploy.ps1 ^
-                            -Step select-pr
-
-                        if errorlevel 1 exit /b 1
+                            powershell -NoProfile ^
+                              -ExecutionPolicy Bypass ^
+                              -File deploy-pr.ps1
                         '''
                     }
                 }
-            }
-        }
-
-        /*****************************************************************
-         * STAGE 7 - GENERATE DELTA
-         *****************************************************************/
-
-        stage('Generate Delta Package') {
-
-            steps {
-
-                bat '''
-                @echo off
-
-                powershell -NoProfile ^
-                    -ExecutionPolicy Bypass ^
-                    -File qa-deploy.ps1 ^
-                    -Step delta
-
-                if errorlevel 1 exit /b 1
-                '''
-
-                script {
-
-                    env.HAS_CHANGES = readFile(
-                        'has-changes.txt'
-                    ).trim()
-
-                    env.DELTA_FROM = readFile(
-                        'delta-from.txt'
-                    ).trim()
-
-                    env.DELTA_TO = readFile(
-                        'delta-to.txt'
-                    ).trim()
-
-                    if (env.HAS_CHANGES != 'true') {
-
-                        currentBuild.description =
-                            'No deployable metadata changes'
-                    }
-                }
-            }
-        }
-
-        /*****************************************************************
-         * STAGE 8 - FILTER SELECTED COMPONENTS
-         *****************************************************************/
-
-        stage('Filter Selected Components') {
-
-            when {
-                expression {
-                    env.HAS_CHANGES == 'true' &&
-                    params.SELECTIVE_COMPONENT_DEPLOY
-                }
-            }
-
-            steps {
-
-                script {
-
-                    withEnv([
-                        "SELECTIVE_COMPONENT_DEPLOY=true",
-                        "COMPONENT_NAMES=${params.COMPONENT_NAMES}"
-                    ]) {
-
-                        bat '''
-                        @echo off
-
-                        powershell -NoProfile ^
-                            -ExecutionPolicy Bypass ^
-                            -File qa-deploy.ps1 ^
-                            -Step filter
-
-                        if errorlevel 1 exit /b 1
-                        '''
-                    }
-                }
-            }
-        }
-
-        /*****************************************************************
-         * STAGE 9 - PREPARE DEPLOYMENT PACKAGE
-         *****************************************************************/
-
-        stage('Prepare Deployment Package') {
-
-            when {
-                expression {
-                    env.HAS_CHANGES == 'true'
-                }
-            }
-
-            steps {
-
-                script {
-
-                    withEnv([
-                        "SELECTIVE_COMPONENT_DEPLOY=${params.SELECTIVE_COMPONENT_DEPLOY}"
-                    ]) {
-
-                        bat '''
-                        @echo off
-
-                        powershell -NoProfile ^
-                            -ExecutionPolicy Bypass ^
-                            -File qa-deploy.ps1 ^
-                            -Step prepare
-
-                        if errorlevel 1 exit /b 1
-                        '''
-                    }
-                }
-            }
-        }
-
-        /*****************************************************************
-         * STAGE 10 - COMPARE AGAINST QA ORG
-         *****************************************************************/
-
-        stage('Compare Against QA Org') {
-
-            when {
-                expression {
-                    env.HAS_CHANGES == 'true'
-                }
-            }
-
-            steps {
-
-                bat '''
-                @echo off
-
-                powershell -NoProfile ^
-                    -ExecutionPolicy Bypass ^
-                    -File qa-deploy.ps1 ^
-                    -Step compare
-
-                if errorlevel 1 exit /b 1
-                '''
-            }
-        }
-
-        /*****************************************************************
-         * STAGE 11 - STATIC CODE ANALYSIS
-         *****************************************************************/
-
-        stage('Salesforce Code Analyzer') {
-
-            when {
-                expression {
-                    env.HAS_CHANGES == 'true' &&
-                    params.RUN_CODE_ANALYSIS
-                }
-            }
-
-            steps {
-
-                bat '''
-                @echo off
-
-                powershell -NoProfile ^
-                    -ExecutionPolicy Bypass ^
-                    -File qa-deploy.ps1 ^
-                    -Step analyze
-
-                if errorlevel 1 exit /b 1
-                '''
-
-                archiveArtifacts(
-                    artifacts: 'Salesforce_POC/code-analysis/**',
-                    allowEmptyArchive: false
-                )
-
-                publishHTML([
-                    reportDir: 'Salesforce_POC/code-analysis',
-                    reportFiles: 'report.html',
-                    reportName: 'Salesforce Code Analyzer Report',
-                    keepAll: true,
-                    alwaysLinkToLastBuild: true,
-                    allowMissing: false
-                ])
-            }
-        }
-
-        /*****************************************************************
-         * STAGE 12 - VALIDATE AND RUN APEX TESTS
-         *****************************************************************/
-
-        stage('Validate & Run Apex Tests') {
-
-            when {
-                expression {
-                    env.HAS_CHANGES == 'true'
-                }
-            }
-
-            steps {
-
-                script {
-
-                    withEnv([
-                        "DEPLOY_STRATEGY=${params.DEPLOY_STRATEGY}"
-                    ]) {
-
-                        bat '''
-                        @echo off
-
-                        powershell -NoProfile ^
-                            -ExecutionPolicy Bypass ^
-                            -File qa-deploy.ps1 ^
-                            -Step validate
-
-                        if errorlevel 1 exit /b 1
-                        '''
-                    }
-
-                    env.VALIDATION_JOB_ID = readFile(
-                        'validation-job-id.txt'
-                    ).trim()
-
-                    echo "Validation Job ID: ${env.VALIDATION_JOB_ID}"
-                }
-            }
-
-            post {
-
-                always {
-
-                    junit(
-                        testResults: 'Salesforce_POC/test-results/**/*.xml',
-                        allowEmptyResults: true
-                    )
-                }
-            }
-        }
-
-        /*****************************************************************
-         * STAGE 13 - QUICK DEPLOY
-         *****************************************************************/
-
-        stage('Quick Deploy to QA') {
-
-            when {
-                expression {
-                    env.HAS_CHANGES == 'true' &&
-                    params.DEPLOY_AFTER_VALIDATION
-                }
-            }
-
-            steps {
-
-                bat '''
-                @echo off
-
-                powershell -NoProfile ^
-                    -ExecutionPolicy Bypass ^
-                    -File qa-deploy.ps1 ^
-                    -Step deploy
-
-                if errorlevel 1 exit /b 1
-                '''
-            }
-        }
-
-        /*****************************************************************
-         * STAGE 14 - ARCHIVE ARTIFACTS
-         *****************************************************************/
-
-        stage('Archive Deployment Artifacts') {
-
-            steps {
-
-                archiveArtifacts(
-                    artifacts: '''
-                        commits.txt,
-                        delta-from.txt,
-                        delta-to.txt,
-                        active-manifest.txt,
-                        validation-job-id.txt,
-                        Salesforce_POC/delta/**,
-                        Salesforce_POC/mdapi_out/**,
-                        Salesforce_POC/org-diff.txt,
-                        Salesforce_POC/validate.json,
-                        Salesforce_POC/test-results/**,
-                        Salesforce_POC/code-analysis/**
-                    '''.stripIndent().replaceAll(
-                        /\\s+/,
-                        ''
-                    ),
-                    allowEmptyArchive: true,
-                    fingerprint: true
-                )
             }
         }
     }
 
-    /*********************************************************************
-     * POST BUILD ACTIONS
-     *********************************************************************/
-
     post {
-
         success {
-
-            script {
-
-                if (env.HAS_CHANGES != 'true') {
-
-                    echo 'SUCCESS: No deployable metadata changes found.'
-
-                }
-                else if (!params.DEPLOY_AFTER_VALIDATION) {
-
-                    echo 'SUCCESS: Salesforce validation completed. Deployment skipped.'
-
-                }
-                else {
-
-                    echo """
-                    ==============================================
-                    SALESFORCE QA DEPLOYMENT SUCCESSFUL
-                    ==============================================
-
-                    Environment : QA
-                    Mode        : ${params.DEPLOY_MODE}
-                    Strategy    : ${params.DEPLOY_STRATEGY}
-                    Selective   : ${params.SELECTIVE_COMPONENT_DEPLOY}
-
-                    Validation  : PASSED
-                    Apex Tests  : PASSED
-                    Quick Deploy: COMPLETED
-
-                    ==============================================
-                    """
-                }
-            }
+            echo 'SUCCESS: Selected PR deployed to Salesforce QA.'
         }
 
         failure {
-
-            echo '''
-            ==============================================
-            SALESFORCE QA PIPELINE FAILED
-            ==============================================
-
-            Review the failed stage and Jenkins console log.
-
-            If validation failed, quick deployment was not run.
-            If quick deployment failed, check Salesforce
-            deployment status before retrying.
-
-            ==============================================
-            '''
+            echo 'FAILED: Check Jenkins console output.'
         }
 
         always {
-
-            archiveArtifacts(
-                artifacts: '''
-                    commits.txt,
-                    delta-from.txt,
-                    delta-to.txt,
-                    active-manifest.txt,
-                    validation-job-id.txt,
-                    Salesforce_POC/delta/**,
-                    Salesforce_POC/mdapi_out/**,
-                    Salesforce_POC/org-diff.txt,
-                    Salesforce_POC/validate.json,
-                    Salesforce_POC/test-results/**,
-                    Salesforce_POC/code-analysis/**
-                '''.stripIndent().replaceAll(
-                    /\\s+/,
-                    ''
-                ),
-                allowEmptyArchive: true
-            )
+            echo 'Salesforce QA pipeline execution completed.'
         }
     }
 }
