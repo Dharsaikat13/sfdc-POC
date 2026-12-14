@@ -46,7 +46,7 @@ pipeline {
             steps {
                 withCredentials([
                     string(
-                        credentialsId: 'sf_qa_client_id',
+                        credentialsId: 'sf-qa-client-id',
                         variable: 'SF_QA_CLIENT_ID'
                     ),
                     file(
