@@ -46,11 +46,11 @@ pipeline {
             steps {
                 withCredentials([
                     string(
-                        credentialsId: 'SF_QA_CLIENT_ID',
+                        credentialsId: 'sf_qa_client_id',
                         variable: 'SF_QA_CLIENT_ID'
                     ),
                     file(
-                        credentialsId: 'SF_QA_KEY',
+                        credentialsId: 'sf-qa-jwt-key',
                         variable: 'SF_QA_KEY'
                     )
                 ]) {
